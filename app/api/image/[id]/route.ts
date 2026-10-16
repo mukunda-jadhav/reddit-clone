@@ -1,0 +1,2 @@
+import {env} from 'cloudflare:workers';
+export async function GET(_req:Request,{params}:{params:Promise<{id:string}>}){const {id}=await params;const obj=await env.BUCKET!.get(id);if(!obj)return new Response('Not found',{status:404});return new Response(obj.body,{headers:{'Content-Type':obj.httpMetadata?.contentType||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'private, max-age=300'}})}
