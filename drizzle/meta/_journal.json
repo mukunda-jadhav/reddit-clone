@@ -8,6 +8,27 @@
       "when": 1792178829211,
       "tag": "0000_last_wolfpack",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1792215985904,
+      "tag": "0001_tiresome_forge",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1792323251162,
+      "tag": "0002_fluffy_nitro",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1792341908258,
+      "tag": "0003_true_electro",
+      "breakpoints": true
     }
   ]
 }

@@ -1,28 +1,5 @@
-import { env } from 'cloudflare:workers';
-import { getChatGPTUser } from '../../chatgpt-auth';
-const db=()=>env.DB!;
-const json=(data:any,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
-export async function GET(){try{const u=await getChatGPTUser();const user=u?.userId||'';const [p,c,posts,comments,m]=await Promise.all([
-db().prepare('SELECT * FROM profiles WHERE id=?').bind(user).first(),
-db().prepare('SELECT c.*, (SELECT count(*) FROM members WHERE community=c.id) AS members FROM communities c ORDER BY created').all(),
-db().prepare("SELECT p.*, COALESCE(a.name,'deleted') AS username, c.name AS communityName, COALESCE((SELECT sum(value) FROM votes WHERE post=p.id),0) AS score, COALESCE((SELECT value FROM votes WHERE post=p.id AND user=?),0) AS vote FROM posts p LEFT JOIN profiles a ON a.id=p.author JOIN communities c ON c.id=p.community ORDER BY p.created DESC LIMIT 200").bind(user).all(),
-db().prepare("SELECT c.*, COALESCE(p.name,'deleted') AS username FROM comments c LEFT JOIN profiles p ON p.id=c.author ORDER BY c.created").all(),
-db().prepare('SELECT community FROM members WHERE user=?').bind(user).all()]);return json({user:u?{id:user}:null,profile:p,communities:c.results,posts:posts.results,comments:comments.results,members:m.results});}catch{return json({error:'The forum could not load. Please try again.'},500)}}
-export async function POST(req:Request){try{
-if(req.headers.get('origin')!==new URL(req.url).origin)return json({error:'Invalid request origin'},403);
-const u=await getChatGPTUser();if(!u)return json({error:'Sign in to continue'},401);
-const user=u.userId;const b:any=await req.json();const action=b.action;
-const str=(v:any,max:number)=>typeof v==='string'?v.trim().slice(0,max):'';
-const profile=await db().prepare('SELECT * FROM profiles WHERE id=?').bind(user).first();
-if(action==='profile'){const name=str(b.name,24);if(!/^[a-zA-Z0-9_]{3,24}$/.test(name))return json({error:'Use 3–24 letters, numbers or underscores for your username.'},400);await db().prepare('INSERT INTO profiles(id,name,bio,created) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,bio=excluded.bio').bind(user,name,str(b.bio,500),Date.now()).run();return json({ok:true})}
-if(!profile)return json({error:'Create your profile first'},400);
-if(action==='community'){const name=str(b.name,30).toLowerCase();if(!/^[a-z0-9_]{3,30}$/.test(name))return json({error:'Community names need 3–30 letters, numbers or underscores.'},400);const description=str(b.description,500);if(!description)return json({error:'Add a community description'},400);const id=crypto.randomUUID();await db().batch([db().prepare('INSERT INTO communities VALUES(?,?,?,?,?)').bind(id,name,description,user,Date.now()),db().prepare('INSERT INTO members VALUES(?,?)').bind(id,user)]);return json({ok:true,id})}
-if(action==='join'){if(!await db().prepare('SELECT id FROM communities WHERE id=?').bind(b.id).first())return json({error:'Community not found'},404);await db().prepare(b.join?'INSERT OR IGNORE INTO members VALUES(?,?)':'DELETE FROM members WHERE community=? AND user=?').bind(b.id,user).run();return json({ok:true})}
-if(action==='post'){if(!await db().prepare('SELECT id FROM communities WHERE id=?').bind(b.community).first())return json({error:'Choose a community'},400);const title=str(b.title,200),body=str(b.body,12000);if(!title)return json({error:'Add a title'},400);let image=null;if(b.image){const match=/^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(b.image);if(!match||match[2].length>7000000)return json({error:'Choose a PNG, JPEG, GIF or WebP image under 5 MB'},400);const bytes=Uint8Array.from(atob(match[2]),c=>c.charCodeAt(0));image=crypto.randomUUID();await env.BUCKET!.put(image,bytes,{httpMetadata:{contentType:'image/'+match[1]}})}await db().prepare('INSERT INTO posts VALUES(?,?,?,?,?,?,?)').bind(crypto.randomUUID(),b.community,user,title,body,image,Date.now()).run();return json({ok:true})}
-if(['comment','vote','deletePost'].includes(action)){const p:any=await db().prepare('SELECT * FROM posts WHERE id=?').bind(b.id).first();if(!p)return json({error:'Post not found'},404);
-if(action==='comment'){const body=str(b.body,4000);if(!body)return json({error:'Write a comment'},400);await db().prepare('INSERT INTO comments VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),b.id,user,body,Date.now()).run()}
-if(action==='vote'){if(![-1,0,1].includes(b.value))return json({error:'Invalid vote'},400);await db().prepare('INSERT INTO votes VALUES(?,?,?) ON CONFLICT(post,user) DO UPDATE SET value=excluded.value').bind(b.id,user,b.value).run()}
-if(action==='deletePost'){if(p.author!==user)return json({error:'You can only delete your own posts'},403);await db().batch([db().prepare('DELETE FROM votes WHERE post=?').bind(b.id),db().prepare('DELETE FROM comments WHERE post=?').bind(b.id),db().prepare('DELETE FROM posts WHERE id=?').bind(b.id)]);if(p.image)await env.BUCKET!.delete(p.image)}return json({ok:true})}
-if(action==='deleteAccount'){const owned=await db().prepare('SELECT image FROM posts WHERE author=? AND image IS NOT NULL').bind(user).all();await db().batch([db().prepare('DELETE FROM comments WHERE author=? OR post IN (SELECT id FROM posts WHERE author=?)').bind(user,user),db().prepare('DELETE FROM votes WHERE user=? OR post IN (SELECT id FROM posts WHERE author=?)').bind(user,user),db().prepare('DELETE FROM posts WHERE author=?').bind(user),db().prepare('DELETE FROM members WHERE user=?').bind(user),db().prepare('UPDATE communities SET owner=NULL WHERE owner=?').bind(user),db().prepare('DELETE FROM profiles WHERE id=?').bind(user)]);for(const p of owned.results)await env.BUCKET!.delete(p.image as string);return json({ok:true})}
-return json({error:'Unknown action'},400);
-}catch(e:any){return json({error:String(e?.message).includes('UNIQUE')?'That name is already taken. Try another.':'Could not save your changes. Please try again.'},400)}}
+import {identity,origin,json,fail,demand} from '../../lib/server';
+import {readForum} from '../../lib/read';
+import {writeForum} from '../../lib/write';
+export async function GET(req:Request){try{return json(await readForum(req,await identity()))}catch(e){return fail(e)}}
+export async function POST(req:Request){try{origin(req);const user=await identity(true);demand(Number(req.headers.get('content-length')||0)<100000,'Request too large.',413);return json(await writeForum(await req.json(),user))}catch(e){return fail(e)}}

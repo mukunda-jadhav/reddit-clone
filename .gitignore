@@ -54,3 +54,8 @@ next-env.d.ts
 /.codex/
 /outputs/
 /work/
+/common-ground.tar.gz
+*.tsbuildinfo
+
+!.env.example
+.dev.vars*
