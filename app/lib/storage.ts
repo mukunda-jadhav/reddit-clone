@@ -1,8 +1,28 @@
 import {v2 as cloudinary} from 'cloudinary';
 
+export class StorageFailure extends Error {
+  constructor(message: string, readonly status = 502) { super(message); }
+}
+function uploadFailure(error: any) {
+  const status = Number(error?.http_code) || 0;
+  const message = String(error?.message || '');
+  // Classify provider errors without exposing credentials, signatures or request URLs.
+  const credentials = status === 401 || /invalid (api.?key|signature|cloud.?name)|unknown api.?key/i.test(message);
+  const quota = status === 420 || status === 429 || /quota|credit|limit exceeded/i.test(message);
+  const kind = credentials ? 'credentials' : quota ? 'quota' : status === 403 ? 'access' : 'upload';
+  console.error('Cloudinary upload failed', {kind, status});
+  return new StorageFailure(credentials
+    ? 'Upload credentials are invalid. Check the three Cloudinary values in Render and redeploy.'
+    : quota ? 'The upload service quota has been reached.'
+    : status === 403 ? 'Cloudinary denied this upload. Check the account and media settings.'
+    : 'Cloudinary could not upload this file. Try a different image; check Render logs if it continues.');
+}
+
 function client() {
-  const {CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET} = process.env;
-  if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) throw new Error('Cloudinary is not configured');
+  const CLOUDINARY_CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const CLOUDINARY_API_KEY = process.env.CLOUDINARY_API_KEY?.trim();
+  const CLOUDINARY_API_SECRET = process.env.CLOUDINARY_API_SECRET?.trim();
+  if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) throw new StorageFailure('Uploads are not configured. Set all three Cloudinary variables in Render and redeploy.',503);
   cloudinary.config({cloud_name: CLOUDINARY_CLOUD_NAME, api_key: CLOUDINARY_API_KEY, api_secret: CLOUDINARY_API_SECRET, secure: true});
   return cloudinary;
 }
@@ -14,7 +34,8 @@ export const storage = {
     const resource_type = mime.startsWith('video/') ? 'video' : 'image';
     // Authenticated assets prevent direct public access to chats, evidence and private posts.
     await new Promise((resolve, reject) => {
-      const stream = client().uploader.upload_stream({public_id: publicId(id), resource_type, type: 'authenticated', overwrite: false}, (error, result) => error ? reject(error) : resolve(result));
+      const stream = client().uploader.upload_stream({public_id: publicId(id), resource_type, type: 'authenticated', overwrite: false}, (error, result) => error ? reject(uploadFailure(error)) : resolve(result));
+      stream.on('error', error => reject(uploadFailure(error)));
       stream.end(Buffer.from(bytes));
     });
   },

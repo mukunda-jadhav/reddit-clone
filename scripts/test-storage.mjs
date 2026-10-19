@@ -6,7 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 const tmp=await mkdtemp(path.join(tmpdir(),'freespace-storage-'));
 const calls=[];
-globalThis.__cloudinary={config(options){calls.push(['config',options])},uploader:{upload_stream(options,callback){calls.push(['upload',options]);return {end(bytes){calls.push(['bytes',bytes]);callback(null,{public_id:options.public_id})}}},async destroy(id,options){calls.push(['delete',id,options]);return {result:'ok'}}},utils:{private_download_url(id,format,options){calls.push(['url',id,format,options]);return 'https://api.cloudinary.com/test-signed-download'}}};
+globalThis.__cloudinary={config(options){calls.push(['config',options])},uploader:{upload_stream(options,callback){calls.push(['upload',options]);return {on(){return this},end(bytes){calls.push(['bytes',bytes]);callback(null,{public_id:options.public_id})}}},async destroy(id,options){calls.push(['delete',id,options]);return {result:'ok'}}},utils:{private_download_url(id,format,options){calls.push(['url',id,format,options]);return 'https://api.cloudinary.com/test-signed-download'}}};
 const realFetch=globalThis.fetch;
 globalThis.fetch=async(url,options)=>{calls.push(['fetch',url,options]);return new Response(new Uint8Array([1,2]),{status:206,headers:{'content-range':'bytes 0-1/3'}})};
 Object.assign(process.env,{CLOUDINARY_CLOUD_NAME:'test',CLOUDINARY_API_KEY:'test',CLOUDINARY_API_SECRET:'test'});
@@ -25,6 +25,11 @@ try {
     await storage.delete('test',mime);assert.equal(calls.filter(c=>c[0]==='delete').at(-1)[2].type,'authenticated');
   }
   globalThis.fetch=async()=>new Response(null,{status:500});await assert.rejects(()=>storage.get('test','image/png'));
+  const realConsole=console.error;console.error=()=>{};
+  try {
+    globalThis.__cloudinary.uploader.upload_stream=(options,callback)=>({on(){return this},end(){callback({http_code:401,message:'Invalid API key secret-value'})}});
+    await assert.rejects(()=>storage.put('test',new Uint8Array([1]),{httpMetadata:{contentType:'image/png'}}),error=>error.message.includes('credentials are invalid')&&!error.message.includes('secret-value'));
+  } finally {console.error=realConsole}
   delete process.env.CLOUDINARY_API_SECRET;await assert.rejects(()=>storage.put('test',new Uint8Array(),{httpMetadata:{contentType:'image/png'}}));
   console.log('PASS Cloudinary adapter: authenticated uploads, private expiring downloads, ranges, deletion, failure handling');
 } finally {globalThis.fetch=realFetch;await rm(tmp,{recursive:true,force:true})}
