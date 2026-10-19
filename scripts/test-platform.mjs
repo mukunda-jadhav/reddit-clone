@@ -1,7 +1,7 @@
-// Isolated API tests: real SQL migrations + handlers; only identity/storage adapters are mocked.
-// This harness is not imported by the application and is never shipped in the Worker.
+// Isolated API tests: real SQL migrations + handlers; PostgreSQL runs in PGlite; network identity/storage adapters are mocked.
+// This harness is not imported by the application and is never imported by the production application.
 import assert from 'node:assert/strict';
-import {DatabaseSync} from 'node:sqlite';
+import {PGlite} from '@electric-sql/pglite';
 import {build} from 'esbuild';
 import {readFile,readdir,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -9,13 +9,19 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {generateKeyPair,SignJWT,createLocalJWKSet,exportJWK} from 'jose';
 const tmp=await mkdtemp(path.join(tmpdir(),'freespace-tests-'));
-const db=new DatabaseSync(':memory:');db.function('pow',Math.pow);
-for(const f of (await readdir('drizzle')).filter(f=>f.endsWith('.sql')).sort())db.exec(await readFile('drizzle/'+f,'utf8'));
-function prepare(sql){let args=[];return {bind(...v){args=v;return this},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return db.prepare(sql).run(...args)}}}
-const objects=new Map();globalThis.__testEnv={DB:{prepare,async batch(stmts){db.exec('BEGIN');try{const r=await Promise.all(stmts.map(s=>s.run()));db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}},BUCKET:{async put(id,bytes,opts){objects.set(id,{bytes,httpMetadata:opts.httpMetadata})},async delete(id){objects.delete(id)},async head(id){const o=objects.get(id);return o?{size:o.bytes.length,httpMetadata:o.httpMetadata}:null},async get(id,opts){const o=objects.get(id);return o?{body:opts.range?o.bytes.slice(opts.range.offset,opts.range.offset+opts.range.length):o.bytes}:null}}};
+const engine=new PGlite();
+await engine.exec(await readFile('migrations/0001_postgres.sql','utf8'));
+process.env.DATABASE_URL='postgres://test:test@localhost/test';
+await build({entryPoints:['app/lib/sql.ts'],bundle:true,platform:'node',format:'esm',outfile:path.join(tmp,'sql.mjs')});
+const {postgresSql}=await import(pathToFileURL(path.join(tmp,'sql.mjs')));
+const normalize=rows=>rows.map(r=>Object.fromEntries(Object.entries(r).map(([k,v])=>[k,typeof v==='bigint'?Number(v):v])));
+const query=async(sql,args=[])=>{const result=await engine.query(sql,args);return {rows:normalize(result.rows),rowCount:result.affectedRows}};
+globalThis.__testPool={query,async connect(){return {query,release(){}}}};
+const db={prepare(sql){return {async get(...args){return (await query(postgresSql(sql),args)).rows[0]}}}};
+const objects=new Map();globalThis.__testStorage={async put(id,bytes,opts){objects.set(id,{bytes,httpMetadata:opts.httpMetadata})},async delete(id){objects.delete(id)},async get(id,mime,range){const o=objects.get(id);if(!o)return new Response(null,{status:404});return new Response(o.bytes,{headers:{'content-type':mime,'content-length':String(o.bytes.length)}})}};
 let count=0;
 try{
- await build({stdin:{contents:"export * as config from './app/api/auth/config/route.ts';export * as forum from './app/api/forum/route.ts';export * as upload from './app/api/upload/route.ts';export * as media from './app/api/image/[id]/route.ts';export {verifyFirebaseToken} from './app/lib/token.ts';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',outfile:path.join(tmp,'handlers.mjs'),plugins:[{name:'isolated-adapters',setup(b){b.onResolve({filter:/^cloudflare:workers$/},()=>({path:'env',namespace:'mock'}));b.onResolve({filter:/^\.\/auth$/},a=>a.importer.endsWith('server.ts')?{path:'auth',namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='env'?'export const env=globalThis.__testEnv;':'export async function authenticatedUser(){return globalThis.__testUser||null}'}))}}]});
+ await build({stdin:{contents:"export * as config from './app/api/auth/config/route.ts';export * as forum from './app/api/forum/route.ts';export * as upload from './app/api/upload/route.ts';export * as media from './app/api/image/[id]/route.ts';export {verifyFirebaseToken} from './app/lib/token.ts';export {database} from './app/lib/database.ts';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',outfile:path.join(tmp,'handlers.mjs'),plugins:[{name:'isolated-adapters',setup(b){b.onResolve({filter:/^pg$/},()=>({path:'pg',namespace:'mock'}));b.onResolve({filter:/^\.\/storage$/},()=>({path:'storage',namespace:'mock'}));b.onResolve({filter:/^\.\/auth$/},a=>a.importer.endsWith('server.ts')?{path:'auth',namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:a.path==='pg'?'export const types={setTypeParser(){}};export class Pool {constructor(){return globalThis.__testPool}}':a.path==='storage'?'export const storage=globalThis.__testStorage;':'export async function authenticatedUser(){return globalThis.__testUser||null}'}))}}]});
  const api=await import(pathToFileURL(path.join(tmp,'handlers.mjs')));
  const base='https://freespace.test',S='super',O='owner',M='member',X='outsider',D='moderator';
  function who(id){globalThis.__testUser=id?{id,email:id===S?'mukundjadhav1907@gmail.com':id+'@example.test'}:null}
@@ -30,11 +36,13 @@ try{
  const c=(await act(O,{action:'community',name:'private_test',description:'Private',visibility:'private'})).id;
  const locked=await request(X,'/api/forum?community='+c);assert.equal(locked.posts.length,0);const preview=locked.communities.find(x=>x.id===c);assert.equal(preview.canAccess,false);assert.equal(preview.rules,undefined);assert.equal(preview.owner,undefined);count+=4;
  await request(S,'/api/forum?community='+c);
- assert.equal(db.prepare('SELECT count(*) AS n FROM members WHERE community=? AND user=?').get(c,S).n,0);count++;
- assert.equal(db.prepare("SELECT count(*) AS n FROM platform_log WHERE action='Reviewed private community'").get().n,1);count++;
+ assert.equal((await db.prepare('SELECT count(*) AS n FROM members WHERE community=? AND user=?').get(c,S)).n,0);count++;
+ assert.equal((await db.prepare("SELECT count(*) AS n FROM platform_log WHERE action='Reviewed private community'").get()).n,1);count++;
  await request(S,'/api/forum?mode=admin&id='+c);
  for(const u of [O,M,X])await request(u,'/api/forum?mode=platform',undefined,403);
  await act(O,{action:'invite',id:c,target:M});await act(M,{action:'join',id:c,join:true});
+ const searched=await request(O,'/api/forum?q=PRIVATE&sort=hot');assert.equal(searched.communities.find(x=>x.id===c).canAccess,true);count++;
+ await request(O,'/api/forum?sort=top');await request(O,'/api/forum?mode=people&q=TEST');
  const image=await upload(M,'post',c);const p=(await act(M,{action:'post',community:c,title:'Private photo',kind:'image',media:image.id})).id;
  await media(S,image.id);await media(X,image.id,404);
  await request(S,'/api/forum?mode=post&id='+p);
@@ -55,11 +63,11 @@ try{
  await act(O,{action:'reportUser',post:p,evidence:ev.id,reason:'short'},400);
  await act(X,{action:'reportUser',post:p,evidence:ev.id,reason:'Fabricated report'},404);
  await act(O,{action:'reportUser',post:p,evidence:ev.id,reason:'Repeated abusive replies'});
- const r=db.prepare('SELECT * FROM user_reports').get();
+ const r=(await db.prepare('SELECT * FROM user_reports').get());
  await media(M,ev.id,404);await media(X,ev.id,404);await media(D,ev.id,404);await media(O,ev.id);await media(S,ev.id);
  await act(O,{action:'reportUser',post:p,evidence:ev.id,reason:'Reusing screenshot'},400);
  await act(X,{action:'resolveUserReport',report:r.id,status:'dismissed'},403);
- await act(O,{action:'ban',id:c,target:M},400);assert(db.prepare('SELECT 1 FROM members WHERE community=? AND user=?').get(c,M));count++;
+ await act(O,{action:'ban',id:c,target:M},400);assert((await db.prepare('SELECT 1 FROM members WHERE community=? AND user=?').get(c,M)));count++;
  await act(O,{action:'ban',id:c,target:M,reason:'Abusive replies after warning'});
  await act(M,{action:'join',id:c,join:true},403);
  assert.equal((await request(M,'/api/forum?community='+c)).posts.length,0);count++;
@@ -107,19 +115,22 @@ try{
  await act(S,{action:'deletePost',id:xp});
  await act(M,{action:'requestJoin',id:reqCommunity});await act(S,{action:'invite',id:reqCommunity,target:M});
  await act(M,{action:'join',id:reqCommunity,join:true});
- assert.equal(db.prepare('SELECT 1 FROM join_requests WHERE community=? AND user=?').get(reqCommunity,M),undefined);count++;
+ assert.equal((await db.prepare('SELECT 1 FROM join_requests WHERE community=? AND user=?').get(reqCommunity,M)),undefined);count++;
  await act(S,{action:'ban',id:reqCommunity,target:M,reason:'Repeated rule violation'});
  await act(M,{action:'requestJoin',id:reqCommunity},403);
  await act(M,{action:'deleteAccount',confirm:'DELETE'});await act(M,{action:'profile',name:'recreated_member'});
  await act(M,{action:'requestJoin',id:reqCommunity},403);
  await act(S,{action:'unban',id:reqCommunity,target:M});await act(M,{action:'requestJoin',id:reqCommunity});
  await act(M,{action:'cancelJoinRequest',id:reqCommunity});
- assert.equal(db.prepare('SELECT 1 FROM join_requests WHERE community=? AND user=?').get(reqCommunity,M),undefined);count++;
+ assert.equal((await db.prepare('SELECT 1 FROM join_requests WHERE community=? AND user=?').get(reqCommunity,M)),undefined);count++;
  await act(S,{action:'deleteCommunity',id:reqCommunity,confirm:'wrong'},400);
  await act(S,{action:'deleteCommunity',id:reqCommunity,confirm:'request_test'});
- assert.equal(db.prepare('SELECT 1 FROM communities WHERE id=?').get(reqCommunity),undefined);count++;
+ assert.equal((await db.prepare('SELECT 1 FROM communities WHERE id=?').get(reqCommunity)),undefined);count++;
+ // The production adapter uses real transactions: the first write must roll back.
+ await assert.rejects(()=>api.database.batch([api.database.prepare('INSERT INTO members VALUES(?,?)').bind('rollback-test','test'),api.database.prepare('INSERT INTO definitely_missing_table VALUES(?)').bind('test')]));count++;
+ assert.equal((await db.prepare('SELECT 1 FROM members WHERE community=?').get('rollback-test')),undefined);count++;
  // Runtime config exposes only public Firebase keys, never unrelated environment values.
- Object.assign(globalThis.__testEnv,{FIREBASE_API_KEY:'public-key',FIREBASE_AUTH_DOMAIN:'demo.firebaseapp.com',FIREBASE_PROJECT_ID:'demo',FIREBASE_APP_ID:'web:demo',PRIVATE_SECRET:'must-not-leak'});
+ Object.assign(process.env,{FIREBASE_API_KEY:'public-key',FIREBASE_AUTH_DOMAIN:'demo.firebaseapp.com',FIREBASE_PROJECT_ID:'demo',FIREBASE_APP_ID:'web:demo',PRIVATE_SECRET:'must-not-leak'});
  const config=await (await api.config.GET()).json();assert.deepEqual(config,{apiKey:'public-key',authDomain:'demo.firebaseapp.com',projectId:'demo',appId:'web:demo'});count++;
  // Cryptographic verification: correct signatures do not excuse wrong project/provider/claims.
  const pair=await generateKeyPair('RS256'),jwk=await exportJWK(pair.publicKey);jwk.kid='test';const keyset=createLocalJWKSet({keys:[jwk]});const now=Math.floor(Date.now()/1000);
@@ -129,4 +140,4 @@ try{
  for(const changes of [{aud:'other'},{iss:'https://evil.test'},{email_verified:false},{firebase:{sign_in_provider:'password'}},{exp:now-60},{iat:now+60},{auth_time:now+60},{sub:''}]){await assert.rejects(()=>sign({...claims,...changes}).then(t=>api.verifyFirebaseToken(t,'test-project',keyset)));count++}
  const other=await generateKeyPair('RS256');await assert.rejects(()=>sign(claims,other.privateKey).then(t=>api.verifyFirebaseToken(t,'test-project',keyset)));count++;
  console.log(`PASS ${count} Freespace checks: isolated role, report evidence, donation permissions, community/site bans, private-review audit, chat isolation, Firebase signatures and claims.`);
-}finally{db.close();await rm(tmp,{recursive:true,force:true})}
+}finally{await engine.close();await rm(tmp,{recursive:true,force:true})}

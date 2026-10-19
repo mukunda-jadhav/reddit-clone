@@ -18,7 +18,7 @@ if(q.get('community')){const target=q.get('community')!;const exists=await one('
 if(q.get('author')){conditions.push('p.author=?');args.push(q.get('author'))}
 if(search){conditions.push('(p.title LIKE ? OR p.body LIKE ? OR c.name LIKE ?)');args.push('%'+search+'%','%'+search+'%','%'+search+'%')}
 if(q.get('flair')){conditions.push('p.flair=?');args.push(q.get('flair'))}
-const order=sort==='top'?'score DESC,p.created DESC':sort==='hot'?'(score+1)/pow((? - p.created)/3600000.0+2,1.5) DESC':'p.created DESC';
+const order=sort==='top'?'score DESC,p.created DESC':sort==='hot'?'(COALESCE((SELECT SUM(value) FROM votes WHERE post=p.id),0)+1)/pow((? - p.created)/3600000.0+2,1.5) DESC':'p.created DESC';
 const rows=await all(`SELECT p.*, c.name AS communityName,c.owner AS communityOwner,c.visibility,pr.name AS username,pr.avatar, COALESCE((SELECT SUM(value) FROM votes WHERE post=p.id),0) AS score, COALESCE((SELECT value FROM votes WHERE post=p.id AND user=?),0) AS vote, (SELECT count(*) FROM comments WHERE post=p.id) AS commentCount,EXISTS(SELECT 1 FROM saved WHERE post=p.id AND user=?) AS saved,EXISTS(SELECT 1 FROM hidden WHERE post=p.id AND user=?) AS hidden,(SELECT mime FROM media WHERE id=p.media) AS mime FROM posts p JOIN communities c ON c.id=p.community LEFT JOIN profiles pr ON pr.id=p.author WHERE ${conditions.join(' AND ')} ORDER BY ${q.get('community')?'p.pinned DESC,':''}${order},p.id DESC LIMIT 31 OFFSET ?`,user,user,user,...args,...(sort==='hot'?[Date.now()]:[]),page*30);
 const [profile,communities,members,invitations,notifications,threads,blocks]=await Promise.all([
 one('SELECT * FROM profiles WHERE id=?',user),

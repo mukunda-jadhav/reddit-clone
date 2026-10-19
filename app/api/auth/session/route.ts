@@ -2,7 +2,7 @@ import {verifyFirebaseToken} from '../../../lib/token';
 import {firebaseConfig} from '../../../lib/firebase-config';
 import {SESSION_COOKIE} from '../../../lib/auth';
 import {origin,demand,fail} from '../../../lib/server';
-function cookie(req:Request,value:string,age:number){return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${new URL(req.url).protocol==='https:'?'; Secure':''}`}
+function cookie(req:Request,value:string,age:number){return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${process.env.NODE_ENV==='production'||new URL(req.url).protocol==='https:'?'; Secure':''}`}
 export async function POST(req:Request){try{
  origin(req);demand(Number(req.headers.get('content-length'))<16000,'Request too large.',413);
  const b:any=await req.json();demand(typeof b.token==='string'&&b.token.length<15000,'Invalid sign-in token.',401);

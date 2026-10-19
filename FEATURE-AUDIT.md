@@ -1,6 +1,6 @@
 # Freespace — community/social feature audit
 
-Updated 18 October 2026. Scope: community and social functionality; paid subscriptions and ads excluded. An optional donation QR is now requested.
+Updated 19 October 2026. Scope: community and social functionality; paid subscriptions and ads excluded. An optional donation QR is now requested.
 
 ## Changes in this update
 
@@ -24,14 +24,14 @@ Updated 18 October 2026. Scope: community and social functionality; paid subscri
 
 ## New Freespace administration
 
-- Firebase Google sign-in with server-side RS256 signature, issuer, audience, expiration, verified-email and provider checks. Configure later through .env locally or Sites runtime environment variables; no password is stored.
+- Firebase Google sign-in with server-side RS256 signature, issuer, audience, expiration, verified-email and provider checks. Configure later through .env locally or Render environment variables; no password is stored.
 - Super-admin role bootstraps only from the specified verified Google email. Ordinary users cannot assign roles. Existing ChatGPT identities are not automatically linked.
 - Super admin reviews public/private communities without joining or appearing in member lists. Private reads are logged. This does not expose private chats. Super admin can also manage community settings, membership, content and deletion.
 - Website bans are checked on every authenticated API/media/upload request. They restrict an account, not anonymous public browsing or alternate accounts.
 - Report-user forms require a reason and screenshot. Evidence is available only to the reporter, relevant community owner, and super admin. No automatic bans from reports.
 - Community bans require a reason. Owners can review evidence, dismiss/resolve reports, ban/unban people, and see their own action history.
 - Donation footer with QR upload, editable message, and show/hide control for super admin or appointed platform moderators. QR hidden until configured.
-- 151 isolated API/SQL/cryptographic tests cover new permissions and failure paths. Real Google OAuth sign-in remains untested until Firebase is configured.
+- 157 PostgreSQL API/permission/cryptographic checks plus Cloudinary adapter tests cover new permissions and failure paths. Real Google OAuth sign-in remains untested until Firebase is configured.
 
 ## Important differences from Reddit
 
@@ -51,9 +51,17 @@ Ads, subscriptions, and automatic content filtering are excluded. Optional donat
 
 ## Hosting and privacy
 
-The existing hosting audience is preserved: owner-only. A public community is public to visitors who can access the site; it does not change the site's hosting access policy. Personal chats are access-controlled, not end-to-end encrypted.
+The Render deployment is publicly reachable. Private community, chat, and report media are access-controlled by the backend and stored as authenticated Cloudinary assets. Personal chats are not end-to-end encrypted.
 
-Existing communities retain their data and default to public visibility within the existing site audience. Existing SQL migrations are unchanged; the upgrade adds migrations 0001, 0002 and 0003.
+The database is Neon PostgreSQL; startup migrations use migrations/0001_postgres.sql. Old SQLite/D1 records and R2 uploads are not automatically copied. The previous Sites deployment remains separate.
+
+## Render migration verification
+
+- Standard Next.js production build and TypeScript checks.
+- 157 checks execute production API handlers and query adapter against PostgreSQL through PGlite.
+- Real transaction rollback, case-insensitive search, sorting, permissions and Firebase token signatures are checked.
+- Cloudinary adapter tests verify authenticated uploads, short-lived signed downloads, range forwarding and failure handling using a mocked provider transport.
+- Live Google login, Neon network connectivity and Cloudinary uploads require user-supplied configuration and have not been tested against their accounts.
 
 ## Bugs fixed in this pass
 
